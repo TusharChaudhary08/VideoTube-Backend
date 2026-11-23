@@ -4,12 +4,24 @@ import mongooseAggregatePaginate from "mongoose-aggregate-paginate-v2";
 const videoSchema = new Schema(
   {
     videoFile: {
-      type: String, // cloudanary url
-      required: true,
+       url: {
+        type: String, // cloudanry url
+        required: true,
+      },
+      publicId: {
+        type: String, 
+        required: true,
+      },
     },
-    thumbNail: {
-      type: String, // cloudanary url
-      required: true,
+    thumbnail: {
+      url: {
+        type: String, // cloudanry url
+        required: true,
+      },
+      publicId: {
+        type: String, 
+        required: true,
+      },
     },
     title: {
       type: String,
@@ -30,7 +42,7 @@ const videoSchema = new Schema(
 
     isPublished: {
       type: Boolean,
-      default: true,
+      default: false,
     },
 
     owner:{

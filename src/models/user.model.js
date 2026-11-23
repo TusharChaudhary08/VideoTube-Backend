@@ -35,7 +35,7 @@ const userSchema = new Schema(
         required: true,
       },
       publicId: {
-        type: String, 
+        type: String,
         required: true,
       },
     },
@@ -45,8 +45,15 @@ const userSchema = new Schema(
     },
     watchHistory: [
       {
-        type: Schema.Types.ObjectId,
-        ref: "viderefPutHere",
+        video: {
+          type: Schema.Types.ObjectId,
+          ref: "Video",
+        },
+
+        watchedAt: {
+          type: Date,
+          default: Date.now,
+        },
       },
     ],
 

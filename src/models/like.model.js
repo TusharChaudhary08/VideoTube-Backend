@@ -5,6 +5,7 @@ const likeSchema = new Schema(
     comment: {
       type: mongoose.Types.ObjectId,
       ref: "Comment",
+      
     },
 
     video: {
@@ -18,6 +19,23 @@ const likeSchema = new Schema(
     },
   },
   { timestamps: true }
+);
+
+// Compound unique index:
+// 1. Improves query performance when searching likes using video + likeBy.
+// 2. Ensures one user cannot like the same video more than once.
+// 3. Prevents duplicate likes caused by concurrent requests (race conditions).
+// ascending mean oldest to newest
+likeSchema.index(
+  { video: 1, likeBy: 1 },
+  { unique: true }
+);
+
+
+// Prevent duplicate comment likes
+likeSchema.index(
+  { comment: 1, likeBy: 1 },
+  { unique: true }
 );
 
 export const Like = new mongoose.model("Like", likeSchema);

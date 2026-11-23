@@ -3,10 +3,11 @@ import { ApiError } from "../utils/ApiError.js";
 import { User } from "../models/user.model.js";
 import {
   deleteFromCloudinary,
-  uploadOnCloudiary,
+  uploadOnCloudinary,
 } from "../utils/cloudinary.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import mongoose from "mongoose";
+import jwt from "jsonwebtoken";
 
 const registerUser = asyncHandler(async (req, res) => {
   // res.status(200).json({
@@ -71,48 +72,82 @@ const registerUser = asyncHandler(async (req, res) => {
     throw new ApiError(400, "Avatar file is must required");
   }
 
-  // upload to cloudinary
-  const avatar = await uploadOnCloudiary(avatarLocalPath);
-  const coverImage = await uploadOnCloudiary(coverImageLocalPath);
+  let avatar;
+  let coverImage;
+  let createdUser;
+  try {
+    // upload to cloudinary
+    avatar = await uploadOnCloudinary(avatarLocalPath);
 
-  if (!avatar) {
-    throw new ApiError(400, "Avatar file is must required");
-  }
+    if (!avatar?.url || !avatar?.public_id) {
+      throw new ApiError(500, " error while uploading thumbnail to cloudinary");
+    }
 
-  // console.log(avatar);
+    if (coverImageLocalPath) {
+      coverImage = await uploadOnCloudinary(coverImageLocalPath);
 
-  // create user object , create entry in db
+      if (!coverImage?.url || !coverImage?.public_id) {
+        throw new ApiError(
+          500,
+          " error while uploading thumbnail to cloudinary"
+        );
+      }
+    }
 
-  const user = await User.create({
-    fullname,
-    email,
-    password,
-    username: username.toLowerCase(),
-    avatar: {
-      url: avatar.url,
-      publicId: avatar.public_id,
-    },
-    coverImage: {
-      url: coverImage?.url || "",
-      publicId: coverImage?.public_id || "",
-    },
-  });
+    // incase database query fails and registeration fails clear uploded documents
 
-  // check if user is really created or not
+    // console.log(avatar);
+    // create user object , create entry in db
 
-  const createdUser = await User.findById(user._id).select(
-    "-password -refreshToken"
-  );
+    const user = await User.create({
+      fullname,
+      email,
+      password,
+      username: username.toLowerCase(),
+      avatar: {
+        url: avatar.url,
+        publicId: avatar.public_id,
+      },
+      coverImage: {
+        url: coverImage?.url || "",
+        publicId: coverImage?.public_id || "",
+      },
+    });
 
-  if (!createdUser) {
-    throw new ApiError(500, "something went wrong while registering the user");
+    // check if user is really created or not
+
+    createdUser = await User.findById(user._id).select(
+      "-password -refreshToken"
+    );
+
+    if (!createdUser) {
+      throw new ApiError(
+        500,
+        "something went wrong while registering the user"
+      );
+    }
+  } catch (error) {
+    // Cleanup uploaded files if registration fails
+    const cleanupTasks = [];
+
+    if (avatar?.public_id) {
+      cleanupTasks.push(deleteFromCloudinary(avatar.public_id));
+    }
+
+    if (coverImage?.public_id) {
+      cleanupTasks.push(deleteFromCloudinary(coverImage.public_id));
+    }
+
+    await Promise.allSettled(cleanupTasks);
+
+    throw error;
   }
 
   return res
     .status(201)
-    .json(new ApiResponse(200, createdUser, "User registered successfully"));
+    .json(new ApiResponse(201, createdUser, "User registered successfully"));
 });
-
+// function to generte access token and refresh token this not a controller its used inside controller
 const generateAccessAndRefreshTokens = async (userId) => {
   try {
     const existingUser = await User.findById(userId);
@@ -289,7 +324,7 @@ const changeCurrentPassword = asyncHandler(async (req, res) => {
   const isOldPasswordCorrect = await user.isPasswordCorrect(oldPassword);
 
   if (!isOldPasswordCorrect) {
-    throw new ApiError(400, "old passwod is incorrect");
+    throw new ApiError(400, "old password is incorrect");
   }
 
   user.password = newPassword;
@@ -377,31 +412,41 @@ const changeUserAvatar = asyncHandler(async (req, res) => {
     throw new ApiError(400, "please provide the avatar");
   }
 
-  const avatar = await uploadOnCloudiary(avatarLocalPath);
+  let avatar;
+  let updatedUser;
 
-  if (!avatar?.url || !avatar?.public_id) {
-    throw new ApiError(400, "error while uploading the avatar on cloudinary");
-  }
+  try {
+    avatar = await uploadOnCloudinary(avatarLocalPath);
 
-  const updatedUser = await User.findByIdAndUpdate(
-    req.user?._id,
-    {
-      $set: {
-        avatar: {
-          url: avatar.url,
-          publicId: avatar.public_id,
+    if (!avatar?.url || !avatar?.public_id) {
+      throw new ApiError(400, "error while uploading the avatar on cloudinary");
+    }
+
+    updatedUser = await User.findByIdAndUpdate(
+      req.user?._id,
+      {
+        $set: {
+          avatar: {
+            url: avatar.url,
+            publicId: avatar.public_id,
+          },
         },
       },
-    },
-    {
-      returnDocument: "after",
+      {
+        returnDocument: "after",
+      }
+    ).select("-password");
+
+    if (!updatedUser) {
+      throw new ApiError(500, "error while updating the avatar");
     }
-  ).select("-password");
+  } catch (error) {
+    if (avatar?.public_id) {
+      await deleteFromCloudinary(avatar?.public_id);
+    }
 
-  if (!updatedUser) {
-    throw new ApiError(500, "error while updating the avatar");
+    throw error;
   }
-
   // delete the old avatar
   await deleteFromCloudinary(oldAvatarPublicId);
 
@@ -425,32 +470,41 @@ const changeUserCoverImage = asyncHandler(async (req, res) => {
     throw new ApiError(400, "please provide the cover image");
   }
 
-  const coverImage = await uploadOnCloudiary(coverImageLocalPath);
+  let coverImage;
+  let updatedUser;
+  try {
+    coverImage = await uploadOnCloudinary(coverImageLocalPath);
 
-  if (!coverImage?.url || !coverImage?.public_id) {
-    throw new ApiError(
-      400,
-      "error while uploading the cover image on cloudinary"
-    );
-  }
+    if (!coverImage?.url || !coverImage?.public_id) {
+      throw new ApiError(
+        400,
+        "error while uploading the cover image on cloudinary"
+      );
+    }
 
-  const updatedUser = await User.findByIdAndUpdate(
-    req.user?._id,
-    {
-      $set: {
-        coverImage: {
-          url: coverImage.url,
-          publicId: coverImage.public_id,
+    updatedUser = await User.findByIdAndUpdate(
+      req.user?._id,
+      {
+        $set: {
+          coverImage: {
+            url: coverImage.url,
+            publicId: coverImage.public_id,
+          },
         },
       },
-    },
-    {
-      returnDocument: "after",
-    }
-  ).select("-password");
+      {
+        returnDocument: "after",
+      }
+    ).select("-password");
 
-  if (!updatedUser) {
-    throw new ApiError(500, "error while updating the cover image");
+    if (!updatedUser) {
+      throw new ApiError(500, "error while updating the cover image");
+    }
+  } catch (error) {
+    if (coverImage?.public_id) {
+      await deleteFromCloudinary(coverImage?.public_id);
+    }
+    throw error;
   }
   // delete the old cover image
   await deleteFromCloudinary(oldCoverImagePublicId);
@@ -490,7 +544,7 @@ const getUserChannelProfile = asyncHandler(async (req, res) => {
       $lookup: {
         from: "subscriptions",
         localField: "_id",
-        foreignField: "subsceiber",
+        foreignField: "subscriber",
         as: "subscribedTo",
       },
     },
@@ -517,7 +571,6 @@ const getUserChannelProfile = asyncHandler(async (req, res) => {
       $project: {
         username: 1,
         fullname: 1,
-        email: 1,
         avatar: 1,
         coverImage: 1,
         subscriberCount: 1,
@@ -543,14 +596,29 @@ const getWatchHistory = asyncHandler(async (req, res) => {
         _id: new mongoose.Types.ObjectId(req.user._id),
       },
     },
-
     {
       $lookup: {
         from: "videos",
-        localField: "watchHistory",
-        foreignField: "_id",
-        as: "watchHistory",
+        let: {
+          history: {
+            $map: {
+              input: "$watchHistory",
+              as: "item",
+              in: "$$item.video",
+            },
+          },
+
+          historyItems: "$watchHistory",
+        },
         pipeline: [
+          {
+            $match: {
+              $expr: {
+                $in: ["$_id", "$$history"],
+              },
+            },
+          },
+          // populate video owner details
           {
             $lookup: {
               from: "users",
@@ -568,30 +636,93 @@ const getWatchHistory = asyncHandler(async (req, res) => {
               ],
             },
           },
+          // Convert owner array into an object
+          {
+            $addFields: {
+              owner: { $first: "$owner" },
+            },
+          },
 
+          // Get original position of each video
+          {
+            $addFields: {
+              watchOrder: {
+                $indexOfArray: ["$$history", "$_id"],
+              },
+            },
+          },
+
+          // Maintain watch history order
+          {
+            $sort: {
+              watchOrder: 1,
+            },
+          },
+
+          // Remove temporary field
+          {
+            $project: {
+              watchOrder: 0,
+            },
+          },
+
+
+          // Find the matching history entry
+          {
+            $addFields: {
+              historyItem: {
+                $arrayElemAt: [
+                  {
+                    $filter: {
+                      input: "$$historyItems",
+                      as: "item",
+                      cond: {
+                        $eq: ["$$item.video", "$_id"],
+                      },
+                    },
+                  },
+                  0,
+                ],
+              },
+            },
+          },
+
+
+          // Extract watchedAt
           {
             $addFields:{
-              owner:{
-                $first:"$owner"
-              }
+              watchedAt:"$historyItem.watchedAt"
             }
-
+          },
+          // Remove the temporary field
+          {
+            $project:{
+              historyItem:0
+            }
           }
+
+
+
+
         ],
+        as: "watchHistory",
       },
     },
   ]);
 
+  if (!user.length) {
+    throw new ApiError(404, "User not found");
+  }
+
   return res
-  .status(200)
-  .json(
-    new ApiResponse(
-      200,
-      user[0].watchHistory,
-      "watch history fetched successfully"
-    
-    )
-  )
+    .status(200)
+    .json(
+      new ApiResponse(
+        200,
+        user[0].watchHistory,
+        "watch history fetched successfully"
+      )
+    );
 });
 
 export {
@@ -606,5 +737,5 @@ export {
   changeUserAvatar,
   changeUserCoverImage,
   getUserChannelProfile,
-  getWatchHistory
+  getWatchHistory,
 };

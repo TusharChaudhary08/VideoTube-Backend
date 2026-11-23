@@ -12,14 +12,17 @@ const playlistSchema = new Schema(
       required: true,
     },
 
-    videos: {
-      type: mongoose.Types.ObjectId,
-      ref: vidoes,
-    },
+    videos: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: "Video",
+      },
+    ],
 
     owner: {
       type: mongoose.Types.ObjectId,
-      ref: user,
+      ref: "User",
+      required:true
     },
   },
   { timestamps: true }

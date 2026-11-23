@@ -9,7 +9,7 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECERET,
 });
 
-const uploadOnCloudiary = async (localFilePath) => {
+const uploadOnCloudinary = async (localFilePath) => {
   try {
     if (!localFilePath) return null;
     // upload the file on cloudinary
@@ -38,4 +38,4 @@ const deleteFromCloudinary = async (publicId) => {
   }
 };
 
-export { uploadOnCloudiary, deleteFromCloudinary };
+export { uploadOnCloudinary, deleteFromCloudinary };

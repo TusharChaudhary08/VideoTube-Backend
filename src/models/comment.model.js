@@ -8,10 +8,10 @@ const commentSchema = new Schema(
       required: true,
     },
 
-    video: [{
+    video: {
       type: mongoose.Types.ObjectId,
       ref: "Video",
-    }],
+    },
 
     owner: {
       type: mongoose.Types.ObjectId,
