@@ -87,7 +87,11 @@ const addComment = asyncHandler(async (req, res) => {
     );
   }
 
-  if (!content || !content.trim()) {
+   if(!content){
+    throw new ApiError(400, "content is required to add commnet")
+  }
+
+  if (!content.trim()) {
     throw new ApiError(
       400,
       "cannot add a empty string as comment, please provide a valid comment"
@@ -120,8 +124,12 @@ const updateComment = asyncHandler(async (req, res) => {
     throw new ApiError(400, "comment id is invalid");
   }
 
+  if(!content){
+    throw new ApiError(400, "content is required to update commnet")
+  }
 
-  if (!content || !content.trim()) {
+
+  if (!content.trim()) {
     throw new ApiError(
       400,
       "cannot add a empty string as comment, please provide a valid comment"
