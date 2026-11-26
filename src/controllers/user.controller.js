@@ -558,11 +558,10 @@ const getUserChannelProfile = asyncHandler(async (req, res) => {
           $size: "$subscribedTo",
         },
         isSubscribed: {
-          $cond: {
-            $if: {
-              $in: [req.user?.id, "$subscribers.subscriber"],
-            },
-          },
+          $in: [
+            new mongoose.Types.ObjectId(req.user?.id),
+            "$subscribers.subscriber",
+          ],
         },
       },
     },
@@ -574,6 +573,7 @@ const getUserChannelProfile = asyncHandler(async (req, res) => {
         avatar: 1,
         coverImage: 1,
         subscriberCount: 1,
+        isSubscribed:1,
         channelSubscribedToCount: 1,
       },
     },
@@ -666,7 +666,6 @@ const getWatchHistory = asyncHandler(async (req, res) => {
             },
           },
 
-
           // Find the matching history entry
           {
             $addFields: {
@@ -687,23 +686,18 @@ const getWatchHistory = asyncHandler(async (req, res) => {
             },
           },
 
-
           // Extract watchedAt
           {
-            $addFields:{
-              watchedAt:"$historyItem.watchedAt"
-            }
+            $addFields: {
+              watchedAt: "$historyItem.watchedAt",
+            },
           },
           // Remove the temporary field
           {
-            $project:{
-              historyItem:0
-            }
-          }
-
-
-
-
+            $project: {
+              historyItem: 0,
+            },
+          },
         ],
         as: "watchHistory",
       },
