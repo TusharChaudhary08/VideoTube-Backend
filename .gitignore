@@ -117,4 +117,7 @@ dist
 .yarn/install-state.gz
 .pnp.*
 
+# temporary upload files
+tmp/
+
 # End of https://mrkandreev.name/snippets/gitignore-generator/#Node

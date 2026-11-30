@@ -26,16 +26,23 @@ const likeSchema = new Schema(
 // 2. Ensures one user cannot like the same video more than once.
 // 3. Prevents duplicate likes caused by concurrent requests (race conditions).
 // ascending mean oldest to newest
+
 likeSchema.index(
   { video: 1, likeBy: 1 },
-  { unique: true }
+  { unique: true, partialFilterExpression: { video: { $type: "objectId" } } }
 );
 
 
 // Prevent duplicate comment likes
 likeSchema.index(
   { comment: 1, likeBy: 1 },
-  { unique: true }
+  { unique: true, partialFilterExpression: { comment: { $type: "objectId" } } }
 );
+
+likeSchema.index({
+  likeBy: 1,
+  createdAt: -1,
+  _id: -1,
+});
 
 export const Like = new mongoose.model("Like", likeSchema);

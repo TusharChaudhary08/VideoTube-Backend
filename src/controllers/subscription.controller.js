@@ -59,7 +59,7 @@ const toggleSubscription = asyncHandler(async (req, res) => {
     message = "channel subscribed successfully";
   } else {
     result = deletedSubscription;
-    message = "channel unsubcribed successfully";
+    message = "channel unsubscribed successfully";
   }
 
   return res.status(200).json(new ApiResponse(200, result, message));
@@ -68,6 +68,13 @@ const toggleSubscription = asyncHandler(async (req, res) => {
 // controller to return subscriber list of a channel
 const getUserChannelSubscribers = asyncHandler(async (req, res) => {
   const { channelId } = req.params;
+  const { cursor, limit = 10 } = req.query;
+
+  const pageLimit = Number(limit);
+
+  if (!Number.isInteger(pageLimit) || pageLimit < 1 || pageLimit > 100) {
+    throw new ApiError(400, "invalid limit");
+  }
 
   if (!channelId) {
     throw new ApiError(400, "channel id is required");
@@ -94,6 +101,44 @@ const getUserChannelSubscribers = asyncHandler(async (req, res) => {
     throw new ApiError(404, "channel does not exists");
   }
 
+  // pagination
+  let cursorDate;
+  let cursorId;
+
+  // Decode cursor
+  if (cursor) {
+    try {
+      const decodedCursor = JSON.parse(
+        Buffer.from(cursor, "base64").toString("utf-8")
+      );
+
+      if (
+        !decodedCursor.createdAt ||
+        !mongoose.Types.ObjectId.isValid(decodedCursor._id) ||
+        isNaN(new Date(decodedCursor.createdAt).getTime())
+      ) {
+        throw new Error("Invalid cursor");
+      }
+
+      cursorDate = new Date(decodedCursor.createdAt);
+      cursorId = new mongoose.Types.ObjectId(decodedCursor._id);
+    } catch {
+      throw new ApiError(400, "Invalid pagination cursor");
+    }
+  }
+
+  const matchStage = {};
+
+  if (cursor) {
+    matchStage.$or = [
+      { createdAt: { $lt: cursorDate } },
+      {
+        createdAt: cursorDate,
+        _id: { $lt: cursorId },
+      },
+    ];
+  }
+
   const subscriberList = await Subscription.aggregate([
     {
       $match: {
@@ -104,6 +149,20 @@ const getUserChannelSubscribers = asyncHandler(async (req, res) => {
     {
       $facet: {
         subscribers: [
+          // Cursor filtering
+          ...(cursor ? [{ $match: matchStage }] : []),
+
+          {
+            $sort: {
+              createdAt: -1,
+              _id: -1,
+            },
+          },
+
+          {
+            $limit: pageLimit + 1,
+          },
+
           {
             $lookup: {
               // lookup process each document one by one
@@ -129,6 +188,8 @@ const getUserChannelSubscribers = asyncHandler(async (req, res) => {
 
           {
             $project: {
+              _id: 1,
+              createdAt: 1,
               subscriberId: "$subscriber._id",
               username: "$subscriber.username",
               fullname: "$subscriber.fullname",
@@ -154,20 +215,52 @@ const getUserChannelSubscribers = asyncHandler(async (req, res) => {
       },
     },
   ]);
-  return res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        subscriberList[0],
-        "channel subscriber's list fetched successfully"
-      )
-    );
+
+  const hasNextPage = subscriberList[0].subscribers.length > pageLimit;
+
+  const data = subscriberList[0].subscribers.slice(0, pageLimit);
+
+  const lastSubscriber = data[data.length - 1];
+
+  const nextCursor =
+    hasNextPage && lastSubscriber
+      ? Buffer.from(
+          JSON.stringify({
+            createdAt: lastSubscriber.createdAt,
+            _id: lastSubscriber._id,
+          })
+        ).toString("base64")
+      : null;
+
+  // Remove internal pagination fields from response
+  const subscribers = data.map(
+    ({ _id, createdAt, ...subscriber }) => subscriber
+  );
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      {
+        subscribers,
+        totalCount: subscriberList[0].totalCount,
+        nextCursor,
+        hasNextPage,
+      },
+      "channel subscriber's list fetched successfully"
+    )
+  );
 });
 
 // controller to return channel list to which user has subscribed
 const getSubscribedChannels = asyncHandler(async (req, res) => {
   const { subscriberId } = req.params;
+  const { cursor, limit = 10 } = req.query;
+
+  const pageLimit = Number(limit);
+
+  if (!Number.isInteger(pageLimit) || pageLimit < 1 || pageLimit > 100) {
+    throw new ApiError(400, "invalid limit");
+  }
 
   if (!subscriberId) {
     throw new ApiError(400, "subscriber id is required");
@@ -191,6 +284,44 @@ const getSubscribedChannels = asyncHandler(async (req, res) => {
     throw new ApiError(404, "subscriber does not exists");
   }
 
+  // pagination
+  let cursorDate;
+  let cursorId;
+
+  // Decode cursor
+  if (cursor) {
+    try {
+      const decodedCursor = JSON.parse(
+        Buffer.from(cursor, "base64").toString("utf-8")
+      );
+
+      if (
+        !decodedCursor.createdAt ||
+        !mongoose.Types.ObjectId.isValid(decodedCursor._id) ||
+        isNaN(new Date(decodedCursor.createdAt).getTime())
+      ) {
+        throw new Error("Invalid cursor");
+      }
+
+      cursorDate = new Date(decodedCursor.createdAt);
+      cursorId = new mongoose.Types.ObjectId(decodedCursor._id);
+    } catch {
+      throw new ApiError(400, "Invalid pagination cursor");
+    }
+  }
+
+  const matchStage = {};
+
+  if (cursor) {
+    matchStage.$or = [
+      { createdAt: { $lt: cursorDate } },
+      {
+        createdAt: cursorDate,
+        _id: { $lt: cursorId },
+      },
+    ];
+  }
+
   const channelList = await Subscription.aggregate([
     {
       $match: {
@@ -201,6 +332,20 @@ const getSubscribedChannels = asyncHandler(async (req, res) => {
     {
       $facet: {
         channels: [
+          // Cursor filtering
+          ...(cursor ? [{ $match: matchStage }] : []),
+
+          {
+            $sort: {
+              createdAt: -1,
+              _id: -1,
+            },
+          },
+
+          {
+            $limit: pageLimit + 1,
+          },
+
           {
             $lookup: {
               // lookup process each document one by one
@@ -226,6 +371,8 @@ const getSubscribedChannels = asyncHandler(async (req, res) => {
 
           {
             $project: {
+              _id: 1,
+              createdAt: 1,
               channelId: "$channel._id",
               username: "$channel.username",
               fullname: "$channel.fullname",
@@ -251,15 +398,38 @@ const getSubscribedChannels = asyncHandler(async (req, res) => {
       },
     },
   ]);
-  return res
-    .status(200)
-    .json(
-      new ApiResponse(
-        200,
-        channelList[0],
-        "Subscribed channel list fetched successfully"
-      )
-    );
+
+  const hasNextPage = channelList[0].channels.length > pageLimit;
+
+  const data = channelList[0].channels.slice(0, pageLimit);
+
+  const lastChannel = data[data.length - 1];
+
+  const nextCursor =
+    hasNextPage && lastChannel
+      ? Buffer.from(
+          JSON.stringify({
+            createdAt: lastChannel.createdAt,
+            _id: lastChannel._id,
+          })
+        ).toString("base64")
+      : null;
+
+  // Remove internal pagination fields from response
+  const channels = data.map(({ _id, createdAt, ...channel }) => channel);
+
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      {
+        channels,
+        totalCount: channelList[0].totalCount,
+        nextCursor,
+        hasNextPage,
+      },
+      "Subscribed channel list fetched successfully"
+    )
+  );
 });
 
 export { toggleSubscription, getUserChannelSubscribers, getSubscribedChannels };

@@ -1,5 +1,5 @@
 import mongoose, { Schema } from "mongoose";
-import mongooseAggregatePaginate from "mongoose-aggregate-paginate-v2";
+
 
 const videoSchema = new Schema(
   {
@@ -52,8 +52,16 @@ const videoSchema = new Schema(
   },
   { timestamps: true }
 );
+// for get all videos video controller
+videoSchema.index({ isPublished: 1, createdAt: 1, _id: 1 });
 
-videoSchema.plugin(mongooseAggregatePaginate);
+videoSchema.index({ isPublished: 1, owner: 1, createdAt: 1, _id: 1 });
 
+// for get channel videos dashboard controller
+videoSchema.index({
+  owner: 1,
+  createdAt: -1,
+  _id: -1,
+});
 
 export const Video = mongoose.model("Video", videoSchema);

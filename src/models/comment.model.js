@@ -1,11 +1,11 @@
 import mongoose, { Schema } from "mongoose";
-import mongooseAggregatePaginate from "mongoose-aggregate-paginate-v2";
 
 const commentSchema = new Schema(
   {
     content: {
       type: String,
       required: true,
+      maxlength: 1000,
     },
 
     video: {
@@ -21,6 +21,11 @@ const commentSchema = new Schema(
   { timestamps: true }
 );
 
-commentSchema.plugin(mongooseAggregatePaginate);
+commentSchema.index({
+  video: 1,
+  createdAt: -1,
+  _id: -1,
+});
+
 
 export const Comment = new mongoose.model("Comment", commentSchema);

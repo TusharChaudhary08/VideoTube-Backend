@@ -8,14 +8,13 @@ import {
 import { ApiResponse } from "../utils/ApiResponse.js";
 import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
+import { Video } from "../models/video.model.js";
+import { Comment } from "../models/comment.model.js";
+import { Like } from "../models/like.model.js";
+import { Playlist } from "../models/playlist.model.js";
+import { Subscription } from "../models/subscription.model.js";
 
 const registerUser = asyncHandler(async (req, res) => {
-  // res.status(200).json({
-  //     message:"ok"
-  // })
-  // console.log(req.files.avatar.length)
-  console.log(req.files);
-
   // steps
   // get the user detail from frontend
   // validatioon - check not empty
@@ -37,15 +36,71 @@ const registerUser = asyncHandler(async (req, res) => {
   // we can do check like this for each field but we have more efficent way
 
   // and this is that way
+
+  // 1. every field must be text
+  // this must come first: a missing field is undefined, and a number or object would crash on .trim()
   if (
-    [username, fullname, email, password].some((field) => field?.trim() === "")
+    [username, fullname, email, password].some((f) => typeof f !== "string")
   ) {
-    throw new ApiError(400, "All fields are compulsory");
+    throw new ApiError(
+      400,
+      "username, fullname, email and password are required"
+    );
+  }
+
+  // 2. trimmed copies, so spaces-only values count as empty
+  // username is lowercased here because the regex below only allows lowercase letters
+  const cleanUsername = username.trim().toLowerCase();
+  const cleanFullname = fullname.trim();
+  const cleanEmail = email.trim();
+
+  // 3. username: 3-30 characters, only letters, numbers and underscore
+  if (!/^[a-z0-9_]{3,30}$/.test(cleanUsername)) {
+    throw new ApiError(
+      400,
+      "username must be 3-30 characters: letters, numbers and underscore only"
+    );
+  }
+
+  // 4. fullname: 1-50 characters
+  if (!cleanFullname) {
+    throw new ApiError(
+      400,
+      "invalid fullname, fullname must be a non-empty string"
+    );
+  }
+
+  if (cleanFullname.length > 50) {
+    throw new ApiError(400, "fullname must be 1-50 characters");
+  }
+
+  // 5. email: checks
+  if (!cleanEmail) {
+    throw new ApiError(400, "invalid email, email must be a non-empty string");
+  }
+
+  if (cleanEmail.length > 254) {
+    throw new ApiError(400, "email is too long");
+  }
+
+  // simple format check: something@something.something
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new ApiError(400, "email format is invalid");
+  }
+
+  // 6. password: same rule as changeCurrentPassword (8-72 characters)
+  // not trimmed on purpose: spaces can be part of a password, so we save it exactly as typed
+  if (typeof password !== "string" || !password.trim()) {
+    throw new ApiError(400, "password is required");
+  }
+
+  if (password.length < 8 || password.length > 72) {
+    throw new ApiError(400, "Password must be 8-72 characters");
   }
 
   // check if user already exist : username email
   const existingUser = await User.findOne({
-    $or: [{ email }, { username }],
+    $or: [{ email: cleanEmail }, { username: cleanUsername }],
   });
 
   if (existingUser) {
@@ -64,12 +119,7 @@ const registerUser = asyncHandler(async (req, res) => {
   }
 
   if (!avatarLocalPath) {
-    //  just checking how error object looks like !
-    //  const error =  new ApiError(400, "Avatar file is must required");
-    //  console.log("Error object : ",error);
-    //  throw error ;
-
-    throw new ApiError(400, "Avatar file is must required");
+    throw new ApiError(400, "avatar file is required");
   }
 
   let avatar;
@@ -80,7 +130,7 @@ const registerUser = asyncHandler(async (req, res) => {
     avatar = await uploadOnCloudinary(avatarLocalPath);
 
     if (!avatar?.url || !avatar?.public_id) {
-      throw new ApiError(500, " error while uploading thumbnail to cloudinary");
+      throw new ApiError(500, "error while uploading avatar to cloudinary");
     }
 
     if (coverImageLocalPath) {
@@ -89,7 +139,7 @@ const registerUser = asyncHandler(async (req, res) => {
       if (!coverImage?.url || !coverImage?.public_id) {
         throw new ApiError(
           500,
-          " error while uploading thumbnail to cloudinary"
+          "error while uploading coverImage to cloudinary"
         );
       }
     }
@@ -100,10 +150,10 @@ const registerUser = asyncHandler(async (req, res) => {
     // create user object , create entry in db
 
     const user = await User.create({
-      fullname,
-      email,
+      fullname: cleanFullname,
+      email: cleanEmail,
       password,
-      username: username.toLowerCase(),
+      username: cleanUsername,
       avatar: {
         url: avatar.url,
         publicId: avatar.public_id,
@@ -166,7 +216,7 @@ const generateAccessAndRefreshTokens = async (userId) => {
     return { accessToken, refreshToken };
   } catch (error) {
     throw new ApiError(
-      510,
+      500,
       "something went wrong while generating the Access and Refresh Token"
     );
   }
@@ -184,13 +234,30 @@ const loginUser = asyncHandler(async (req, res) => {
 
   // validate the username and email
 
-  if (!username && !email) {
-    throw new ApiError(400, "username or email is required");
+  // a value only counts if it is a non-empty string
+  // these are just boolean variable which contains true or false based on accepted username and email format
+  const hasUsername = typeof username === "string" && username.trim() !== "";
+  const hasEmail = typeof email === "string" && email.trim() !== "";
+
+  if (!hasUsername && !hasEmail) {
+    throw new ApiError(
+      400,
+      "username or email, at least one of them is required"
+    );
   }
+
+  // validate password
+  if (typeof password !== "string" || !password.trim()) {
+    throw new ApiError(400, "password is required");
+  }
+
+  const conditions = [];
+  if (hasUsername) conditions.push({ username: username.trim() });
+  if (hasEmail) conditions.push({ email: email.trim() });
 
   // find the user in database
   const existingUser = await User.findOne({
-    $or: [{ username }, { email }],
+    $or: conditions,
   });
 
   if (!existingUser) {
@@ -251,7 +318,7 @@ const logOutUser = asyncHandler(async (req, res) => {
     {
       returnDocument: "after", // return the updated document after the update operation
     }
-  );
+  )
 
   const option = {
     httpOnly: true,
@@ -262,7 +329,7 @@ const logOutUser = asyncHandler(async (req, res) => {
     .status(200)
     .clearCookie("accessToken", option)
     .clearCookie("refreshToken", option)
-    .json(new ApiResponse(200, { user }, "user logged out successfully"));
+    .json(new ApiResponse(200, {}, "user logged out successfully"));
 });
 
 const refreshAccessToken = asyncHandler(async (req, res) => {
@@ -286,11 +353,12 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
     }
 
     if (incomingRefreshToken !== user?.refreshToken) {
-      throw new ApiError(401, "refresh toeken is expired or used");
+      throw new ApiError(401, "refresh token is expired or used");
     }
 
-    const { accessToken, newRefreshToken } =
-      await generateAccessAndRefreshTokens(user._id);
+    const { accessToken, refreshToken } = await generateAccessAndRefreshTokens(
+      user._id
+    );
 
     const option = {
       httpOnly: true,
@@ -300,13 +368,13 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
     res
       .status(200)
       .cookie("accessToken", accessToken, option)
-      .cookie("refreshToken", newRefreshToken, option)
+      .cookie("refreshToken", refreshToken, option)
       .json(
         new ApiResponse(
           200,
           {
             accessToken,
-            refreshToken: newRefreshToken,
+            refreshToken,
           },
           "Access token refreshed successfully"
         )
@@ -319,7 +387,31 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
 const changeCurrentPassword = asyncHandler(async (req, res) => {
   const { oldPassword, newPassword } = req.body;
 
+  if (
+    typeof oldPassword !== "string" ||
+    typeof newPassword !== "string" ||
+    !oldPassword.trim() ||
+    !newPassword.trim()
+  ) {
+    throw new ApiError(
+      400,
+      "Old password and new password must be non-empty strings"
+    );
+  }
+
+  if (oldPassword === newPassword) {
+    throw new ApiError(400, "New password must be different from old password");
+  }
+
+  if (newPassword.length < 8 || newPassword.length > 72) {
+    throw new ApiError(400, "Password must be 8-72 characters");
+  }
+
   const user = await User.findById(req.user?._id);
+
+  if (!user) {
+    throw new ApiError(404, "user not found");
+  }
 
   const isOldPasswordCorrect = await user.isPasswordCorrect(oldPassword);
 
@@ -345,21 +437,28 @@ const getCurrentUser = asyncHandler(async (req, res) => {
 const changeFullname = asyncHandler(async (req, res) => {
   const { fullname } = req.body;
 
-  if (!fullname) {
-    throw new ApiError(400, "please provide new fullname");
+  if (typeof fullname !== "string" || !fullname.trim()) {
+    throw new ApiError(
+      400,
+      "invalid fullname, fullname must be a non-empty string"
+    );
+  }
+
+  if (fullname.trim().length > 50) {
+    throw new ApiError(400, "fullname must be 1-50 characters");
   }
 
   const updatedUser = await User.findByIdAndUpdate(
     req.user?._id,
     {
       $set: {
-        fullname,
+        fullname: fullname.trim(),
       },
     },
     {
       returnDocument: "after",
     }
-  ).select("-password");
+  ).select("-password -refreshToken");
 
   return res
     .status(200)
@@ -369,27 +468,59 @@ const changeFullname = asyncHandler(async (req, res) => {
 const changeEmail = asyncHandler(async (req, res) => {
   const { email } = req.body;
 
-  if (!email) {
-    throw new ApiError(400, "please provide new email");
+  if (typeof email !== "string" || !email.trim()) {
+    throw new ApiError(400, "invalid email, email must be a non-empty string");
+  }
+
+  const cleanEmail = email.trim();
+
+  if (cleanEmail.length > 254) {
+    throw new ApiError(400, "email is too long");
+  }
+
+  // simple format check: something@something.something
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new ApiError(400, "email format is invalid");
+  }
+
+  // Check if the email is already registered to another user.
+  // We use findOne() to search for a user whose email matches cleanEmail.
+  // The _id: { $ne: req.user._id } condition excludes the currently logged-in user from the search.
+  // This is important because the user is allowed to keep their existing email.
+  // If another user is found with the same email, emailTaken will contain that user document.
+  // In that case, we throw a 409 Conflict error because the email is already in use.
+
+  // suppose the logged-in user's current email is abc@gmail.com.
+  // - Scenario 1: User submits abc@gmail.com (their existing email). The query excludes their own _id, so no matching user is found. The update is allowed.
+  // - Scenario 2: User submits xyz@gmail.com, which belongs to another user. The query finds that user and throws a 409 Conflict error.
+  // - Scenario 3: User submits a completely new email. No matching user is found, so the update is allowed
+
+  const emailTaken = await User.findOne({
+    email: cleanEmail,
+    _id: { $ne: req.user._id },
+  });
+
+  if (emailTaken) {
+    throw new ApiError(409, "email already in use");
   }
 
   const updatedUser = await User.findByIdAndUpdate(
     req.user?._id,
     {
       $set: {
-        email,
+        email: cleanEmail,
       },
     },
     {
       returnDocument: "after",
     }
-  ).select("-password");
+  ).select("-password -refreshToken");
 
   return res
     .status(200)
     .json(new ApiResponse(200, updatedUser, "email changed successfully"));
 });
-//  added after changing the avatar or cover image remve the old image using their urls
+
 const changeUserAvatar = asyncHandler(async (req, res) => {
   // steps
   // retrive the old avatar public id
@@ -435,7 +566,7 @@ const changeUserAvatar = asyncHandler(async (req, res) => {
       {
         returnDocument: "after",
       }
-    ).select("-password");
+    ).select("-password -refreshToken");
 
     if (!updatedUser) {
       throw new ApiError(500, "error while updating the avatar");
@@ -495,7 +626,7 @@ const changeUserCoverImage = asyncHandler(async (req, res) => {
       {
         returnDocument: "after",
       }
-    ).select("-password");
+    ).select("-password -refreshToken");
 
     if (!updatedUser) {
       throw new ApiError(500, "error while updating the cover image");
@@ -573,7 +704,7 @@ const getUserChannelProfile = asyncHandler(async (req, res) => {
         avatar: 1,
         coverImage: 1,
         subscriberCount: 1,
-        isSubscribed:1,
+        isSubscribed: 1,
         channelSubscribedToCount: 1,
       },
     },
@@ -613,6 +744,7 @@ const getWatchHistory = asyncHandler(async (req, res) => {
         pipeline: [
           {
             $match: {
+              isPublished: true,
               $expr: {
                 $in: ["$_id", "$$history"],
               },
@@ -719,6 +851,158 @@ const getWatchHistory = asyncHandler(async (req, res) => {
     );
 });
 
+const deleteUserAccount = asyncHandler(async (req, res) => {
+  //require password to delete account
+  const { password } = req.body;
+
+  if (typeof password !== "string" || !password.trim()) {
+    throw new ApiError(400, "password is invalid");
+  }
+  // check user 
+  const user = await User.findById(req.user._id);
+  
+  if (!user) {
+    throw new ApiError(404, "user not found");
+  }
+
+  const isPasswordCorrect = await user.isPasswordCorrect(password);
+
+  if (!isPasswordCorrect) {
+    throw new ApiError(400, "password is incorrect");
+  }
+
+  const userId = req.user._id;
+
+  const session = await mongoose.startSession();
+
+  let cloudinaryAssets = [];
+
+  try {
+    await session.withTransaction(async () => {
+      // 1. Find the user
+      const user = await User.findById(userId).session(session);
+
+      if (!user) {
+        throw new ApiError(404, "User not found");
+      }
+
+      // 2. Get user's videos
+      const videos = await Video.find({ owner: userId })
+        .select("videoFile.publicId thumbnail.publicId")
+        .session(session);
+
+      const videoIds = videos.map((video) => video._id);
+
+      // 3. Get user's comments and comments on their videos
+      const commentFilter = {
+        $or: [{ owner: userId }, { video: { $in: videoIds } }],
+      };
+
+      const comments = await Comment.find(commentFilter)
+        .select("_id")
+        .session(session);
+
+      const commentIds = comments.map((comment) => comment._id);
+
+      // 4. Collect Cloudinary assets for later deletion
+      cloudinaryAssets.push(
+        { publicId: user.avatar?.publicId, resourceType: "image" },
+        { publicId: user.coverImage?.publicId, resourceType: "image" }
+      );
+
+      for (const video of videos) {
+        cloudinaryAssets.push(
+          {
+            publicId: video.videoFile.publicId,
+            resourceType: "video",
+          },
+          {
+            publicId: video.thumbnail.publicId,
+            resourceType: "image",
+          }
+        );
+      }
+
+      // 5. Delete all related likes
+      await Like.deleteMany(
+        {
+          $or: [
+            { likeBy: userId },
+            { video: { $in: videoIds } },
+            { comment: { $in: commentIds } },
+          ],
+        },
+        { session }
+      );
+
+      // 6. Delete related comments
+      await Comment.deleteMany(commentFilter, { session });
+
+      // 7. Remove deleted videos from other users' playlists
+      await Playlist.updateMany(
+        {},
+        {
+          $pull: {
+            videos: { $in: videoIds },
+          },
+        },
+        { session }
+      );
+
+      // 8. Delete playlists owned by the user
+      await Playlist.deleteMany({ owner: userId }, { session });
+
+      // 9. Delete subscriptions
+      await Subscription.deleteMany(
+        {
+          $or: [{ subscriber: userId }, { channel: userId }],
+        },
+        { session }
+      );
+
+      // 10. Remove deleted videos from everyone's watch history
+      await User.updateMany(
+        {},
+        {
+          $pull: {
+            watchHistory: {
+              video: { $in: videoIds },
+            },
+          },
+        },
+        { session }
+      );
+
+      // 11. Delete user's videos
+      await Video.deleteMany({ owner: userId }, { session });
+
+      // 12. Finally delete the user
+      await User.deleteOne({ _id: userId }, { session });
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  // 13. Delete Cloudinary assets after transaction commits
+  await Promise.allSettled(
+  cloudinaryAssets.map(({ publicId, resourceType }) =>
+    deleteFromCloudinary(publicId, resourceType)
+  )
+);
+
+  // 14. Clear authentication cookies
+  const options = {
+    httpOnly: true,
+    secure: true,
+  };
+
+  return res
+    .status(200)
+    .clearCookie("accessToken", options)
+    .clearCookie("refreshToken", options)
+    .json(new ApiResponse(200, {}, "Account deleted successfully"));
+});
+
 export {
   registerUser,
   loginUser,
@@ -732,4 +1016,5 @@ export {
   changeUserCoverImage,
   getUserChannelProfile,
   getWatchHistory,
+  deleteUserAccount,
 };

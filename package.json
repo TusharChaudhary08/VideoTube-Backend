@@ -9,9 +9,10 @@
   "license": "ISC",
   "author": "Tushar Chaudhary",
   "type": "module",
-  "main": "index.js",
+  "main": "src/index.js",
   "scripts": {
-    "dev": "nodemon -r dotenv/config --experimental-json-modules src/index.js"
+    "dev": "nodemon src/index.js",
+    "start": "node src/index.js"
   },
   "devDependencies": {
     "nodemon": "^3.1.14",
@@ -27,6 +28,7 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.11.1",
     "mongoose-aggregate-paginate-v2": "^1.1.5",
-    "multer": "^2.5.0"
+    "multer": "^2.5.0",
+    "node-cron": "^4.6.0"
   }
 }

@@ -14,7 +14,7 @@ import { Playlist } from "../models/playlist.model.js";
 
 const getAllVideos = asyncHandler(async (req, res) => {
   const {
-    page = 1,
+    cursor,
     limit = 10,
     query,
     sortBy = "createdAt",
@@ -22,32 +22,46 @@ const getAllVideos = asyncHandler(async (req, res) => {
     userId,
   } = req.query;
   //TODO: get all videos based on query, sort, pagination
+  // step 1 validate limit
 
-  const pageNumber = Number(page);
-  const limitNumber =  Math.min(Number(limit), 100); // max limit 100
+  const pageLimit = Number(limit);
 
-  if (
-    !Number.isInteger(pageNumber) ||
-    !Number.isInteger(limitNumber) ||
-    pageNumber < 1 ||
-    limitNumber < 1
-  ) {
-    throw new ApiError(400, "invalid page or limit");
+  if (!Number.isInteger(pageLimit) || pageLimit < 1 || pageLimit > 100) {
+    throw new ApiError(400, "invalid limit");
   }
 
-  //step 1 filter
+  //step 2 filter
   const filter = { isPublished: true };
 
   if (query) {
+
+  // ?query=a&query=b arrives as an array, and objects are possible too: only text is allowed
+  if (typeof query !== "string") {
+    throw new ApiError(400, "query must be a string");
+  }
+
+  const searchText = query.trim();
+
+  if (searchText.length > 100) {
+    throw new ApiError(400, "query must be at most 100 characters");
+  }
+
+  // an empty or spaces-only query is ignored, the same as sending no query
+  if (searchText) {
+    // put a backslash before every regex special character, so "(" or "." is searched as plain text
+    const safeText = searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
     filter.$or = [
-      { title: { $regex: query, $options: "i" } },
-      { description: { $regex: query, $options: "i" } },
+      { title: { $regex: safeText, $options: "i" } },
+      { description: { $regex: safeText, $options: "i" } },
     ];
+  }
+
   }
 
   if (userId) {
     if (!isValidObjectId(userId)) {
-      throw new ApiError(400, "Invalid videoId");
+      throw new ApiError(400, "Invalid userId");
     }
     filter.owner = userId;
   }
@@ -56,7 +70,7 @@ const getAllVideos = asyncHandler(async (req, res) => {
   // in filter if no query or userId id came the filter object will be empty
   // and in .find() if we pass empty object it will return all the available video documents
 
-  // step 2 sorting
+  // step 3 sorting
 
   const allowedSortByFields = ["createdAt", "views", "title", "duration"];
 
@@ -80,51 +94,125 @@ const getAllVideos = asyncHandler(async (req, res) => {
   }
 
   // sort option is compulsory and required field
-  const sortOption = {};
 
   // there are two sort types ascending or descending and they will sent here like this "asc" and "desc"
   // but mongodb not understand that "asc" or "desc", it understand 1 as ascending and -1 as descending so we have make them like this
 
   const sortOrder = sortType === "asc" ? 1 : -1;
 
-  sortOption[sortBy] = sortOrder;
+  const sortOption = {
+    [sortBy]: sortOrder,
+    _id: sortOrder,
+  };
 
-  // note :
-  // if sortOption is empty then .sort() will do nothing and return documents as they are in collection
+  // step 4 decode cursor
 
-  //step 3 pagination
-  const skip = (pageNumber - 1) * limitNumber; // parsing them to avoid anyerror
+  let cursorValue;
+  let cursorId;
 
-  // step 4 now finding the videos
+  if (cursor) {
+    try {
+      const decodedCursor = JSON.parse(
+        Buffer.from(cursor, "base64").toString("utf-8")
+      );
+
+      if (
+        decodedCursor.sortBy !== sortBy ||
+        decodedCursor.sortType !== sortType ||
+        !mongoose.Types.ObjectId.isValid(decodedCursor._id) ||
+        decodedCursor.sortValue === undefined ||
+        decodedCursor.sortValue === null ||
+        decodedCursor.query !== (query?.trim() || null) ||
+        decodedCursor.userId !== (userId || null)
+      ) {
+        throw new Error("Invalid cursor");
+      }
+
+      cursorValue = decodedCursor.sortValue;
+      cursorId = new mongoose.Types.ObjectId(decodedCursor._id);
+
+      // Validate cursor value according to sorting field
+      if (sortBy === "createdAt") {
+        if (typeof cursorValue !== "string") {
+          throw new Error("Invalid cursor date");
+        }
+
+        cursorValue = new Date(cursorValue);
+
+        if (isNaN(cursorValue.getTime())) {
+          throw new Error("Invalid cursor date");
+        }
+      }
+
+      if (
+        ["views", "duration"].includes(sortBy) &&
+        !Number.isFinite(cursorValue)
+      ) {
+        throw new Error("Invalid cursor number");
+      }
+
+      if (sortBy === "title" && typeof cursorValue !== "string") {
+        throw new Error("Invalid cursor title");
+      }
+    } catch {
+      throw new ApiError(400, "Invalid pagination cursor");
+    }
+  }
+
+  // step 5 cursor filtering
+
+  if (cursor) {
+    const operator = sortOrder === 1 ? "$gt" : "$lt";
+
+    filter.$and = [
+      {
+        $or: [
+          { [sortBy]: { [operator]: cursorValue } },
+          {
+            [sortBy]: cursorValue,
+            _id: { [operator]: cursorId },
+          },
+        ],
+      },
+    ];
+  }
+
+  // step 6 now finding the videos
   const fetchedVideos = await Video.find(filter)
-    .populate("owner", "username fullname avatar")
     .sort(sortOption)
-    .skip(skip)
-    .limit(limitNumber)
+    .limit(pageLimit + 1)
+    .populate("owner", "username fullname avatar")
     .select("-videoFile");
 
-  // step - 5
-  // count how many videos in response
-  const totalVideos = await Video.countDocuments(filter);
+  // step 7 check next page
 
-  // step - 6
-  // pagination detail
-  const totalPages = Math.ceil(totalVideos / limitNumber);
-  const hasNextPage = pageNumber < totalPages;
-  const hasPrevPage = pageNumber > 1;
+  const hasNextPage = fetchedVideos.length > pageLimit;
+
+  const data = fetchedVideos.slice(0, pageLimit);
+
+  const lastVideo = data[data.length - 1];
+
+  const nextCursor =
+    hasNextPage && lastVideo
+      ? Buffer.from(
+          JSON.stringify({
+            sortBy,
+            sortType,
+            query: query?.trim() || null,
+            userId: userId || null,
+            sortValue: lastVideo[sortBy],
+            _id: lastVideo._id,
+          })
+        ).toString("base64")
+      : null;
 
   return res.status(200).json(
     new ApiResponse(
       200,
       {
-        videos: fetchedVideos,
-        pagination: {
-          totalVideos,
-          totalPages,
-          currentPage: pageNumber,
-          hasNextPage,
-          hasPrevPage,
-        },
+        videos: data,
+        nextCursor,
+        hasNextPage,
       },
       "videos fetched successfully"
     )
@@ -134,12 +222,20 @@ const getAllVideos = asyncHandler(async (req, res) => {
 const publishAVideo = asyncHandler(async (req, res) => {
   const { title, description } = req.body;
 
-  if (!title) {
+  if (typeof title !== "string" || !title.trim()) {
     throw new ApiError(400, "title is required");
   }
 
-  if (!description) {
+  if (typeof description !== "string" || !description.trim()) {
     throw new ApiError(400, "description is required");
+  }
+
+  if (title.trim().length > 100) {
+    throw new ApiError(400, "title must be 1-100 characters");
+  }
+
+  if (description.trim().length > 5000) {
+    throw new ApiError(400, "description must be 1-5000 characters");
   }
 
   const videoFileLocalPath = req.files?.videoFile?.[0]?.path;
@@ -198,7 +294,7 @@ const publishAVideo = asyncHandler(async (req, res) => {
     const cleanupTasks = [];
 
     if (videoFile?.public_id) {
-      cleanupTasks.push(deleteFromCloudinary(videoFile.public_id));
+      cleanupTasks.push(deleteFromCloudinary(videoFile.public_id, "video"));
     }
 
     if (thumbnail?.public_id) {
@@ -280,24 +376,23 @@ const watchVideo = asyncHandler(async (req, res) => {
   if (!fetchedVideo) {
     throw new ApiError(404, "video not found");
   }
-// if prevously watched remove the previous entry 
+  // if prevously watched remove the previous entry
   await User.findByIdAndUpdate(req.user._id, {
-  $pull: {
-    watchHistory: videoId,
-  },
-});
-// and move the video to top in watchHistory
-  await User.findByIdAndUpdate(
-    req.user._id, 
-    {
+    $pull: {
+      watchHistory: {
+        video: videoId,
+      },
+    },
+  });
+  // and move the video to top in watchHistory
+  await User.findByIdAndUpdate(req.user._id, {
     $push: {
       watchHistory: {
-        $each: [{video:videoId,watchedAt: Date.now()}],
+        $each: [{ video: videoId, watchedAt: Date.now() }],
         $position: 0,
       },
     },
-    }
-);
+  });
 
   // Get latest total likes count
   const totalLikes = await Like.countDocuments({ video: videoId });
@@ -322,7 +417,7 @@ const updateVideo = asyncHandler(async (req, res) => {
   //TODO: update video details like title, description, thumbnail
 
   if (!videoId) {
-    throw new ApiError(404, "videoId is required");
+    throw new ApiError(400, "videoId is required");
   }
 
   if (!isValidObjectId(videoId)) {
@@ -330,21 +425,24 @@ const updateVideo = asyncHandler(async (req, res) => {
   }
 
   if (!title && !description && !req.file?.path) {
-    throw new ApiError(400, "Atleast provide one field to update");
+    throw new ApiError(400, "at least provide one field to update");
   }
 
-  if (title !== undefined && title.trim() === "") {
-    throw new ApiError(
-      400,
-      "title cant be a empty string please provide a valid title"
-    );
+  // title/description must be non-empty strings, if they were sent
+  if (title !== undefined && (typeof title !== "string" || !title.trim())) {
+    throw new ApiError(400, "title must be a non-empty string");
   }
 
-  if (description !== undefined && description.trim() === "") {
-    throw new ApiError(
-      400,
-      "discription cant be a empty string please provide a valid description"
-    );
+  if (description !== undefined &&(typeof description !== "string" || !description.trim())) {
+    throw new ApiError(400, "description must be a non-empty string");
+  }
+
+  if (title !== undefined && title.trim().length > 100) {
+    throw new ApiError(400, "title must be 1-100 characters");
+  }
+
+  if (description !== undefined && description.trim().length > 5000) {
+    throw new ApiError(400, "description must be 1-5000 characters");
   }
 
   const updateFields = {};
@@ -382,7 +480,7 @@ const updateVideo = asyncHandler(async (req, res) => {
     );
 
     if (!newUploadedThumbnail?.url || !newUploadedThumbnail?.public_id) {
-      throw new ApiError(500, " error while uploading thumbnail to cloudinary");
+      throw new ApiError(500, "error while uploading thumbnail to cloudinary");
     }
     // if incase the database fails to update document, delete the uploaded thumbnail
     newUploadedThumbnailPublicId = newUploadedThumbnail.public_id;
@@ -406,7 +504,10 @@ const updateVideo = asyncHandler(async (req, res) => {
     ).populate("owner", "username fullname avatar");
 
     if (!updatedVideo) {
-      throw new ApiError(404, "video not found or not published");
+      throw new ApiError(
+        404,
+        "video not found or you are not authorized to update it"
+      );
     }
   } catch (error) {
     if (newUploadedThumbnailPublicId) {
@@ -540,6 +641,20 @@ const deleteVideo = asyncHandler(async (req, res) => {
     );
 
     // step6 also remove the video from watch history
+    // Remove this video from every user's watch history
+    await User.updateMany(
+      {
+        "watchHistory.video": videoId,
+      },
+      {
+        $pull: {
+          watchHistory: {
+            video: videoId,
+          },
+        },
+      },
+      { session }
+    );
 
     await session.commitTransaction();
   } catch (error) {
@@ -551,7 +666,7 @@ const deleteVideo = asyncHandler(async (req, res) => {
     await session.endSession();
   }
   // now delete files from cloudinary
-  await deleteFromCloudinary(videoFilePublicId);
+  await deleteFromCloudinary(videoFilePublicId, "video");
   await deleteFromCloudinary(thumbnailPublicId);
 
   return res

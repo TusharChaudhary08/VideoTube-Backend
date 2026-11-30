@@ -12,6 +12,7 @@ import {
   getCurrentUser,
   getUserChannelProfile,
   getWatchHistory,
+  deleteUserAccount
 } from "../controllers/user.controller.js";
 import { upload } from "../middlewares/multer.middleware.js";
 import { verifyJWT } from "../middlewares/auth.middleware.js";
@@ -67,5 +68,9 @@ router
 router.route("/c/:username").get(verifyJWT, getUserChannelProfile)
 
 router.route("/get-watch-history").get(verifyJWT, getWatchHistory)
+
+router
+  .route("/delete-account")
+  .delete(verifyJWT, deleteUserAccount);
 
 export default router;
